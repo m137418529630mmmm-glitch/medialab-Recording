@@ -70,3 +70,11 @@ export interface AppWindowState {
   width: number;
   height: number;
 }
+
+export interface ShortcutStatus {
+  startStop: string;
+  pauseResume: string;
+  startStopActive: boolean;
+  pauseResumeActive: boolean;
+  error?: string | null;
+}

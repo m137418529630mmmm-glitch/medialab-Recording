@@ -114,6 +114,30 @@ export const desktopApi = {
     return invoke<{ cancelled: boolean }>('cancel_record');
   },
 
+  getShortcuts() {
+    return invoke<{
+      startStop: string;
+      pauseResume: string;
+      startStopActive: boolean;
+      pauseResumeActive: boolean;
+      error?: string | null;
+    }>('get_shortcuts');
+  },
+
+  updateShortcuts(startStop: string, pauseResume: string) {
+    return invoke<{
+      startStop: string;
+      pauseResume: string;
+      startStopActive: boolean;
+      pauseResumeActive: boolean;
+      error?: string | null;
+    }>('update_shortcuts', { startStop, pauseResume });
+  },
+
+  setShortcutsPaused(paused: boolean) {
+    return invoke<void>('set_shortcuts_paused', { paused });
+  },
+
   onRecordingStatusChange(callback: (event: { status: string }) => void) {
     let unlisten: (() => void) | null = null;
     listen<{ status: string }>('recording-status-change', (e) => callback(e.payload)).then((fn) => {
@@ -149,6 +173,14 @@ export const desktopApi = {
   onRecordingError(callback: (message: string) => void) {
     let unlisten: (() => void) | null = null;
     listen<string>('recording-error', (e) => callback(e.payload)).then((fn) => {
+      unlisten = fn;
+    });
+    return () => { if (unlisten) unlisten(); };
+  },
+
+  onAutoStopTriggered(callback: (payload: { seconds: number }) => void) {
+    let unlisten: (() => void) | null = null;
+    listen<{ seconds: number }>('auto-stop-triggered', (e) => callback(e.payload)).then((fn) => {
       unlisten = fn;
     });
     return () => { if (unlisten) unlisten(); };

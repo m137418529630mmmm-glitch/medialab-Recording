@@ -86,7 +86,15 @@ listen('hud-status', (event) => {
   elapsedMs = d.elapsedMs != null ? d.elapsedMs : elapsedMs;
   started = Date.now();
   pauseBtn.disabled = false;
+  stopBtn.disabled = false;
+  cancelBtn.disabled = false;
   apply();
+});
+
+listen('recording-error', () => {
+  pauseBtn.disabled = false;
+  stopBtn.disabled = false;
+  cancelBtn.disabled = false;
 });
 
 pauseBtn.addEventListener('click', () => {

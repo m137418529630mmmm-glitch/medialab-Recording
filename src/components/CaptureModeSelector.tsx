@@ -248,7 +248,7 @@ export const CaptureModeSelector: React.FC<CaptureModeSelectorProps> = ({
             <select
               value={selectedWindowId}
               onChange={(e) => setSelectedWindowId(e.target.value)}
-              className="w-full bg-[#FFFFFF] border border-[#E5E2DC] text-[#1E1D1B] text-xs font-bold rounded-lg py-2.5 px-3 pr-8 outline-none appearance-none cursor-pointer truncate"
+              className="w-full bg-[#FFFFFF] border border-[#E5E2DC] text-[#1E1D1B] text-xs font-bold rounded-lg py-2.5 px-3 pe-8 outline-none appearance-none cursor-pointer truncate"
             >
               {openWindows.length === 0 && !selectedWindowId && <option value="">No open application windows found</option>}
               {selectedWindowId && !openWindows.some((w) => w.id === selectedWindowId) && (
@@ -260,7 +260,7 @@ export const CaptureModeSelector: React.FC<CaptureModeSelectorProps> = ({
                 </option>
               ))}
             </select>
-            <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[#7E7B75]">
+            <div className="absolute end-3 top-1/2 -translate-y-1/2 pointer-events-none text-[#7E7B75]">
               <ChevronDown className="w-4 h-4" />
             </div>
           </div>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Sliders,
@@ -16,6 +16,7 @@ import {
   StorageSettings,
   SharpnessMode,
   VideoFormat,
+  ShortcutStatus,
 } from '../types/recorder';
 import { Language, translations } from '../utils/translations';
 import { UpdateCheckResult } from '../utils/desktopApi';
@@ -40,6 +41,9 @@ interface SettingsModalProps {
   updateStatusMsg: string | null;
   onCheckUpdates: () => void;
   onInstallUpdate: () => void;
+  shortcutStatus: ShortcutStatus;
+  onUpdateShortcuts: (startStop: string, pauseResume: string) => Promise<void>;
+  onSetShortcutsPaused: (paused: boolean) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -48,6 +52,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   toggles,
   setToggles,
+  storage,
+  setStorage,
   sharpness,
   setSharpness,
   videoFormat,
@@ -60,7 +66,87 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   updateStatusMsg,
   onCheckUpdates,
   onInstallUpdate,
+  shortcutStatus,
+  onUpdateShortcuts,
+  onSetShortcutsPaused,
 }) => {
+  const [capturingKey, setCapturingKey] = useState<'startStop' | 'pauseResume' | null>(null);
+  const [shortcutFeedback, setShortcutFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen && capturingKey) {
+      setCapturingKey(null);
+      onSetShortcutsPaused(false);
+    }
+  }, [isOpen, capturingKey, onSetShortcutsPaused]);
+
+  useEffect(() => {
+    if (!capturingKey) return;
+    const tLocal = translations[lang];
+    const handleKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.key === 'Escape') {
+        setCapturingKey(null);
+        setShortcutFeedback(null);
+        onSetShortcutsPaused(false);
+        return;
+      }
+
+      if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
+        return;
+      }
+
+      let mainKey = '';
+      if (/^Key([A-Z])$/.test(e.code)) {
+        mainKey = e.code.slice(3);
+      } else if (/^Digit([0-9])$/.test(e.code)) {
+        mainKey = e.code.slice(5);
+      } else if (/^F([1-9]|1[0-2])$/.test(e.code)) {
+        mainKey = e.code;
+      } else if (
+        ['Space', 'Insert', 'Delete', 'Home', 'End', 'PageUp', 'PageDown', 'Tab',
+         'Backquote', 'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Semicolon',
+         'Quote', 'Comma', 'Period', 'Slash', 'Backslash',
+         'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)
+      ) {
+        mainKey = e.code;
+      } else {
+        return;
+      }
+
+      const isFunctionKey = /^F([1-9]|1[0-2])$/.test(mainKey);
+      const parts: string[] = [];
+      if (e.ctrlKey) parts.push('Ctrl');
+      if (e.altKey) parts.push('Alt');
+      if (e.shiftKey) parts.push('Shift');
+      if (e.metaKey) parts.push('Super');
+
+      if (parts.length === 0 && !isFunctionKey) {
+        setShortcutFeedback(tLocal.shortcutNeedModifier);
+        return;
+      }
+
+      parts.push(mainKey);
+      const combo = parts.join('+');
+      const nextStartStop = capturingKey === 'startStop' ? combo : shortcutStatus.startStop;
+      const nextPauseResume = capturingKey === 'pauseResume' ? combo : shortcutStatus.pauseResume;
+
+      if (nextStartStop.toUpperCase() === nextPauseResume.toUpperCase()) {
+        setShortcutFeedback(tLocal.shortcutDuplicateErr);
+        return;
+      }
+
+      setCapturingKey(null);
+      setShortcutFeedback(null);
+      void onUpdateShortcuts(nextStartStop, nextPauseResume);
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [capturingKey, lang, shortcutStatus.startStop, shortcutStatus.pauseResume, onUpdateShortcuts, onSetShortcutsPaused]);
+
   if (!isOpen) return null;
   const t = translations[lang];
 
@@ -396,32 +482,109 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             ))}
           </div>
 
-          <div className="p-2.5 bg-[#F4F3F0] rounded-xl border border-[#E5E2DC] flex items-center justify-between text-xs">
+          <div
+            onClick={() => setStorage((prev) => ({ ...prev, autoSequential: !prev.autoSequential }))}
+            className="p-2.5 bg-[#F4F3F0] rounded-xl border border-[#E5E2DC] hover:border-[#D5D2CB] flex items-center justify-between text-xs cursor-pointer transition-colors"
+          >
             <span className="font-bold text-[#1E1D1B]">{t.autoSequential}</span>
-            <span className="text-[#D85631] font-mono font-bold text-[11px]">{t.activeDefault}</span>
+            <div
+              dir="ltr"
+              className={`w-9 h-5 flex items-center rounded-full p-0.5 transition-colors shrink-0 ${
+                storage.autoSequential ? 'bg-[#D85631]' : 'bg-[#D5D2CB]'
+              }`}
+            >
+              <div
+                className={`bg-white w-4 h-4 rounded-full shadow-sm transform transition-transform ${
+                  storage.autoSequential ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </div>
           </div>
         </div>
 
         {/* Section 5: Hotkeys */}
         <div className="space-y-2 pt-2 border-t border-[#E5E2DC]">
-          <div className="text-[11px] font-bold text-[#7E7B75] uppercase tracking-wider flex items-center gap-1.5">
-            <Keyboard className="w-3.5 h-3.5" />
-            <span>{t.shortcutsTitle}</span>
-          </div>
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="p-2 bg-[#F4F3F0] rounded-lg border border-[#E5E2DC] flex items-center justify-between">
-              <span className="truncate">{t.startStopKey}</span>
-              <kbd className="font-mono font-bold bg-white px-2 py-0.5 rounded border border-[#E5E2DC] text-[10px]" dir="ltr">
-                Ctrl+Shift+R
-              </kbd>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[11px] font-bold text-[#7E7B75] uppercase tracking-wider flex items-center gap-1.5">
+              <Keyboard className="w-3.5 h-3.5" />
+              <span>{t.shortcutsTitle}</span>
             </div>
-            <div className="p-2 bg-[#F4F3F0] rounded-lg border border-[#E5E2DC] flex items-center justify-between">
-              <span className="truncate">{t.pauseResumeKey}</span>
-              <kbd className="font-mono font-bold bg-white px-2 py-0.5 rounded border border-[#E5E2DC] text-[10px]" dir="ltr">
-                Ctrl+Shift+P
-              </kbd>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setCapturingKey(null);
+                setShortcutFeedback(null);
+                void onUpdateShortcuts('Ctrl+Shift+R', 'Ctrl+Shift+P');
+              }}
+              className="text-[11px] font-bold text-[#7E7B75] hover:text-[#D85631] transition-colors cursor-pointer"
+            >
+              {t.shortcutReset}
+            </button>
           </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                const next = capturingKey === 'startStop' ? null : 'startStop';
+                setCapturingKey(next);
+                setShortcutFeedback(null);
+                onSetShortcutsPaused(next !== null);
+              }}
+              className={`p-2 rounded-lg border flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                capturingKey === 'startStop'
+                  ? 'bg-[#FFF4F0] border-[#D85631]'
+                  : 'bg-[#F4F3F0] border-[#E5E2DC] hover:border-[#D85631]/50'
+              }`}
+            >
+              <span className="truncate font-bold text-[#1E1D1B]">{t.startStopKey}</span>
+              <kbd
+                className={`font-mono font-bold px-2 py-0.5 rounded border text-[10px] shrink-0 ${
+                  capturingKey === 'startStop'
+                    ? 'bg-[#D85631] text-white border-[#D85631]'
+                    : shortcutStatus.startStopActive
+                    ? 'bg-white text-[#1E1D1B] border-[#E5E2DC]'
+                    : 'bg-red-50 text-red-700 border-red-300'
+                }`}
+                dir="ltr"
+              >
+                {capturingKey === 'startStop' ? t.shortcutPressKeys : shortcutStatus.startStop}
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = capturingKey === 'pauseResume' ? null : 'pauseResume';
+                setCapturingKey(next);
+                setShortcutFeedback(null);
+                onSetShortcutsPaused(next !== null);
+              }}
+              className={`p-2 rounded-lg border flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                capturingKey === 'pauseResume'
+                  ? 'bg-[#FFF4F0] border-[#D85631]'
+                  : 'bg-[#F4F3F0] border-[#E5E2DC] hover:border-[#D85631]/50'
+              }`}
+            >
+              <span className="truncate font-bold text-[#1E1D1B]">{t.pauseResumeKey}</span>
+              <kbd
+                className={`font-mono font-bold px-2 py-0.5 rounded border text-[10px] shrink-0 ${
+                  capturingKey === 'pauseResume'
+                    ? 'bg-[#D85631] text-white border-[#D85631]'
+                    : shortcutStatus.pauseResumeActive
+                    ? 'bg-white text-[#1E1D1B] border-[#E5E2DC]'
+                    : 'bg-red-50 text-red-700 border-red-300'
+                }`}
+                dir="ltr"
+              >
+                {capturingKey === 'pauseResume' ? t.shortcutPressKeys : shortcutStatus.pauseResume}
+              </kbd>
+            </button>
+          </div>
+          <div className="text-[11px] text-[#7E7B75]">{t.shortcutClickToChange}</div>
+          {(shortcutFeedback || shortcutStatus.error) && (
+            <div className="text-[11px] font-bold text-red-600 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+              {shortcutFeedback || shortcutStatus.error}
+            </div>
+          )}
         </div>
 
         {/* Section 6: App Updates */}

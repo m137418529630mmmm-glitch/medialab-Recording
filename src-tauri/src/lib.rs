@@ -67,6 +67,136 @@ pub struct RecordOptions {
     pub prefix: Option<String>,
     pub auto_sequential: Option<bool>,
     pub lang: Option<String>,
+    #[serde(default)]
+    pub auto_stop_seconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortcutStatus {
+    pub start_stop: String,
+    pub pause_resume: String,
+    pub start_stop_active: bool,
+    pub pause_resume_active: bool,
+    pub error: Option<String>,
+}
+
+const DEFAULT_START_STOP_SHORTCUT: &str = "Ctrl+Shift+R";
+const DEFAULT_PAUSE_RESUME_SHORTCUT: &str = "Ctrl+Shift+P";
+
+fn parse_shortcut_str(raw: &str) -> Result<Shortcut, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Shortcut cannot be empty.".into());
+    }
+    let mut mods = Modifiers::empty();
+    let mut key_code: Option<Code> = None;
+
+    for part in trimmed.split('+').map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        let upper = part.to_ascii_uppercase();
+        match upper.as_str() {
+            "CTRL" | "CONTROL" | "COMMANDORCONTROL" | "CMDORCTRL" => mods |= Modifiers::CONTROL,
+            "SHIFT" => mods |= Modifiers::SHIFT,
+            "ALT" | "OPTION" => mods |= Modifiers::ALT,
+            "SUPER" | "WIN" | "META" | "CMD" | "COMMAND" => mods |= Modifiers::SUPER,
+            _ => {
+                if key_code.is_some() {
+                    return Err(format!("Multiple keys in shortcut: {}", trimmed));
+                }
+                key_code = Some(match upper.as_str() {
+                    "A" => Code::KeyA,
+                    "B" => Code::KeyB,
+                    "C" => Code::KeyC,
+                    "D" => Code::KeyD,
+                    "E" => Code::KeyE,
+                    "F" => Code::KeyF,
+                    "G" => Code::KeyG,
+                    "H" => Code::KeyH,
+                    "I" => Code::KeyI,
+                    "J" => Code::KeyJ,
+                    "K" => Code::KeyK,
+                    "L" => Code::KeyL,
+                    "M" => Code::KeyM,
+                    "N" => Code::KeyN,
+                    "O" => Code::KeyO,
+                    "P" => Code::KeyP,
+                    "Q" => Code::KeyQ,
+                    "R" => Code::KeyR,
+                    "S" => Code::KeyS,
+                    "T" => Code::KeyT,
+                    "U" => Code::KeyU,
+                    "V" => Code::KeyV,
+                    "W" => Code::KeyW,
+                    "X" => Code::KeyX,
+                    "Y" => Code::KeyY,
+                    "Z" => Code::KeyZ,
+                    "0" => Code::Digit0,
+                    "1" => Code::Digit1,
+                    "2" => Code::Digit2,
+                    "3" => Code::Digit3,
+                    "4" => Code::Digit4,
+                    "5" => Code::Digit5,
+                    "6" => Code::Digit6,
+                    "7" => Code::Digit7,
+                    "8" => Code::Digit8,
+                    "9" => Code::Digit9,
+                    "F1" => Code::F1,
+                    "F2" => Code::F2,
+                    "F3" => Code::F3,
+                    "F4" => Code::F4,
+                    "F5" => Code::F5,
+                    "F6" => Code::F6,
+                    "F7" => Code::F7,
+                    "F8" => Code::F8,
+                    "F9" => Code::F9,
+                    "F10" => Code::F10,
+                    "F11" => Code::F11,
+                    "F12" => Code::F12,
+                    "SPACE" => Code::Space,
+                    "INSERT" | "INS" => Code::Insert,
+                    "DELETE" | "DEL" => Code::Delete,
+                    "HOME" => Code::Home,
+                    "END" => Code::End,
+                    "PAGEUP" | "PGUP" => Code::PageUp,
+                    "PAGEDOWN" | "PGDN" => Code::PageDown,
+                    "TAB" => Code::Tab,
+                    "BACKQUOTE" | "`" => Code::Backquote,
+                    "MINUS" | "-" => Code::Minus,
+                    "EQUAL" | "=" => Code::Equal,
+                    "BRACKETLEFT" | "[" => Code::BracketLeft,
+                    "BRACKETRIGHT" | "]" => Code::BracketRight,
+                    "SEMICOLON" | ";" => Code::Semicolon,
+                    "QUOTE" | "'" => Code::Quote,
+                    "COMMA" | "," => Code::Comma,
+                    "PERIOD" | "." => Code::Period,
+                    "SLASH" | "/" => Code::Slash,
+                    "BACKSLASH" | "\\" => Code::Backslash,
+                    "UP" | "ARROWUP" => Code::ArrowUp,
+                    "DOWN" | "ARROWDOWN" => Code::ArrowDown,
+                    "LEFT" | "ARROWLEFT" => Code::ArrowLeft,
+                    "RIGHT" | "ARROWRIGHT" => Code::ArrowRight,
+                    other => return Err(format!("Unsupported shortcut key: {}", other)),
+                });
+            }
+        }
+    }
+
+    let code = key_code.ok_or_else(|| format!("Shortcut is missing a main key: {}", trimmed))?;
+    let opt_mods = if mods.is_empty() { None } else { Some(mods) };
+    Ok(Shortcut::new(opt_mods, code))
+}
+
+fn tail_chars(s: &str, max_chars: usize) -> &str {
+    let total = s.chars().count();
+    if total <= max_chars {
+        return s;
+    }
+    let start_byte = s
+        .char_indices()
+        .nth(total - max_chars)
+        .map(|(idx, _)| idx)
+        .unwrap_or(0);
+    &s[start_byte..]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -314,6 +444,8 @@ struct RecorderInner {
     active: bool,
     paused: bool,
     stopping: bool,
+    transitioning: bool,
+    session_id: u64,
     ffmpeg: Option<Child>,
     sys_audio_handle: Option<AudioCaptureHandle>,
     mic_audio_handle: Option<AudioCaptureHandle>,
@@ -329,6 +461,13 @@ struct RecorderInner {
     region_tx: Option<mpsc::Sender<RegionResult>>,
     overlay_payload: Option<OverlayStatePayload>,
     temp_root: PathBuf,
+    start_stop_str: String,
+    pause_resume_str: String,
+    start_stop_shortcut: Option<Shortcut>,
+    pause_resume_shortcut: Option<Shortcut>,
+    start_stop_active: bool,
+    pause_resume_active: bool,
+    shortcut_error: Option<String>,
 }
 
 pub struct AppState {
@@ -343,6 +482,8 @@ impl AppState {
                 active: false,
                 paused: false,
                 stopping: false,
+                transitioning: false,
+                session_id: 0,
                 ffmpeg: None,
                 sys_audio_handle: None,
                 mic_audio_handle: None,
@@ -358,6 +499,13 @@ impl AppState {
                 region_tx: None,
                 overlay_payload: None,
                 temp_root,
+                start_stop_str: DEFAULT_START_STOP_SHORTCUT.to_string(),
+                pause_resume_str: DEFAULT_PAUSE_RESUME_SHORTCUT.to_string(),
+                start_stop_shortcut: None,
+                pause_resume_shortcut: None,
+                start_stop_active: false,
+                pause_resume_active: false,
+                shortcut_error: None,
             })),
         }
     }
@@ -723,7 +871,6 @@ fn start_segment_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) ->
             "-loglevel".into(), "warning".into(),
             "-rtbufsize".into(), "256M".into(),
             "-probesize".into(), "10M".into(),
-            "-thread_queue_size".into(), "1024".into(),
             "-f".into(), "gdigrab".into(),
             "-framerate".into(), fps.to_string(),
             "-draw_mouse".into(), if opts.hide_cursor { "0" } else { "1" }.into(),
@@ -787,7 +934,7 @@ fn start_segment_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) ->
         args
     };
 
-    let spawn_with = |active_codec: &str| -> Result<Child, String> {
+    let spawn_with = |active_codec: &str| -> Result<(Child, Option<AudioCaptureHandle>, Option<AudioCaptureHandle>), String> {
         let args = build_full_args(active_codec);
         let mut child = hidden_cmd(&exe)
             .args(&args)
@@ -798,27 +945,57 @@ fn start_segment_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) ->
             .spawn()
             .map_err(|e| format!("Failed to start FFmpeg: {}", e))?;
 
+        // Start audio capture immediately alongside FFmpeg to avoid a ~300ms A/V sync offset.
+        let sys_wav_path = temp_root.join(format!("segment-{}-sys.wav", seg_idx));
+        let mic_wav_path = temp_root.join(format!("segment-{}-mic.wav", seg_idx));
+        let sys_handle = if opts.system_audio {
+            let h = start_audio_capture(true, sys_wav_path.clone());
+            if h.is_none() {
+                log_line(app, "System audio capture could not be opened; continuing without system audio.");
+            }
+            h
+        } else {
+            None
+        };
+        let mic_handle = if opts.mic_audio {
+            let h = start_audio_capture(false, mic_wav_path.clone());
+            if h.is_none() {
+                log_line(app, "Microphone capture could not be opened; continuing without microphone.");
+            }
+            h
+        } else {
+            None
+        };
+
         for _ in 0..6 {
             std::thread::sleep(Duration::from_millis(50));
             if let Ok(Some(status)) = child.try_wait() {
+                let _ = stop_audio_handle(sys_handle);
+                let _ = stop_audio_handle(mic_handle);
+                let _ = fs::remove_file(&sys_wav_path);
+                let _ = fs::remove_file(&mic_wav_path);
                 let mut err_msg = String::new();
                 if let Some(mut stderr) = child.stderr.take() {
                     let _ = stderr.read_to_string(&mut err_msg);
                 }
                 let trimmed = err_msg.trim();
-                let short_err = if trimmed.len() > 260 {
-                    &trimmed[trimmed.len() - 260..]
-                } else {
-                    trimmed
-                };
+                let short_err = tail_chars(trimmed, 400);
                 return Err(format!("FFmpeg failed ({}) [{}]: {}", status, active_codec, short_err));
             }
         }
-        Ok(child)
+
+        // Continuously drain stderr so Windows' 4KB pipe buffer never deadlocks FFmpeg during long recordings or pause.
+        if let Some(mut stderr) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+            });
+        }
+
+        Ok((child, sys_handle, mic_handle))
     };
 
-    let child = match spawn_with(&codec) {
-        Ok(c) => c,
+    let (child, sys_handle, mic_handle) = match spawn_with(&codec) {
+        Ok(res) => res,
         Err(err) => {
             if codec != "libx264" {
                 log_line(app, &format!("Hardware encoder {} failed at runtime, falling back to libx264: {}", codec, err));
@@ -832,29 +1009,6 @@ fn start_segment_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) ->
         }
     };
 
-    // Start wall-clock silence-padded native Windows WASAPI audio capture
-    let sys_handle = if opts.system_audio {
-        let wav = temp_root.join(format!("segment-{}-sys.wav", seg_idx));
-        let h = start_audio_capture(true, wav);
-        if h.is_none() {
-            log_line(app, "System audio capture could not be opened; continuing without system audio.");
-        }
-        h
-    } else {
-        None
-    };
-
-    let mic_handle = if opts.mic_audio {
-        let wav = temp_root.join(format!("segment-{}-mic.wav", seg_idx));
-        let h = start_audio_capture(false, wav);
-        if h.is_none() {
-            log_line(app, "Microphone capture could not be opened; continuing without microphone.");
-        }
-        h
-    } else {
-        None
-    };
-
     let mut guard = state.lock().map_err(|_| "State lock poisoned".to_string())?;
     guard.ffmpeg = Some(child);
     guard.sys_audio_handle = sys_handle;
@@ -866,13 +1020,22 @@ fn start_segment_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) ->
 fn pause_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) -> Result<(), String> {
     let (child_opt, sys_h, mic_h) = {
         let mut guard = state.lock().map_err(|_| "State lock poisoned".to_string())?;
-        if !guard.active || guard.paused || guard.stopping {
+        if !guard.active || guard.paused || guard.stopping || guard.transitioning {
+            let elapsed = guard.elapsed_ms
+                + if !guard.paused {
+                    guard.started_at.map(|s| s.elapsed().as_millis() as u64).unwrap_or(0)
+                } else {
+                    0
+                };
+            let is_paused = guard.paused;
+            drop(guard);
+            let _ = app.emit("hud-status", json!({ "paused": is_paused, "elapsedMs": elapsed }));
             return Ok(());
         }
+        guard.transitioning = true;
         if let Some(started) = guard.started_at.take() {
             guard.elapsed_ms += started.elapsed().as_millis() as u64;
         }
-        guard.paused = true;
         (guard.ffmpeg.take(), guard.sys_audio_handle.take(), guard.mic_audio_handle.take())
     };
 
@@ -885,6 +1048,8 @@ fn pause_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) -> Result<
     let elapsed_ms = if let Ok(mut guard) = state.lock() {
         if let Some(p) = sys_wav { guard.sys_audio_segments.push(p); }
         if let Some(p) = mic_wav { guard.mic_audio_segments.push(p); }
+        guard.paused = true;
+        guard.transitioning = false;
         guard.elapsed_ms
     } else {
         0
@@ -898,14 +1063,30 @@ fn pause_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) -> Result<
 fn resume_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) -> Result<(), String> {
     {
         let mut guard = state.lock().map_err(|_| "State lock poisoned".to_string())?;
-        if !guard.active || !guard.paused || guard.stopping {
+        if !guard.active || !guard.paused || guard.stopping || guard.transitioning {
+            let elapsed = guard.elapsed_ms
+                + if !guard.paused {
+                    guard.started_at.map(|s| s.elapsed().as_millis() as u64).unwrap_or(0)
+                } else {
+                    0
+                };
+            let is_paused = guard.paused;
+            drop(guard);
+            let _ = app.emit("hud-status", json!({ "paused": is_paused, "elapsedMs": elapsed }));
             return Ok(());
         }
-        guard.started_at = Some(Instant::now());
+        guard.transitioning = true;
     }
 
     if let Err(e) = start_segment_internal(app, state) {
-        let elapsed_ms = state.lock().map(|g| g.elapsed_ms).unwrap_or(0);
+        let elapsed_ms = if let Ok(mut guard) = state.lock() {
+            guard.transitioning = false;
+            guard.paused = true;
+            guard.started_at = None;
+            guard.elapsed_ms
+        } else {
+            0
+        };
         let _ = app.emit("recording-error", e.clone());
         let _ = app.emit("recording-status-change", json!({ "status": "paused" }));
         let _ = app.emit("hud-status", json!({ "paused": true, "elapsedMs": elapsed_ms }));
@@ -915,6 +1096,8 @@ fn resume_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) -> Result
     let elapsed_ms = {
         let mut guard = state.lock().map_err(|_| "State lock poisoned".to_string())?;
         guard.paused = false;
+        guard.transitioning = false;
+        guard.started_at = Some(Instant::now());
         guard.elapsed_ms
     };
     let _ = app.emit("recording-status-change", json!({ "status": "recording" }));
@@ -931,6 +1114,7 @@ fn cancel_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) -> Result
         guard.stopping = true;
         guard.active = false;
         guard.paused = false;
+        guard.transitioning = false;
         guard.segments.clear();
         guard.sys_audio_segments.clear();
         guard.mic_audio_segments.clear();
@@ -979,12 +1163,23 @@ fn write_concat_file(list_path: &Path, items: &[PathBuf]) -> Result<(), String> 
 }
 
 fn stop_save_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) -> Result<Option<SaveResult>, String> {
+    // Wait briefly if a pause/resume transition is mid-flight so we don't drop an active segment.
+    let wait_deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < wait_deadline {
+        let busy = state.lock().map(|g| g.transitioning).unwrap_or(false);
+        if !busy {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+
     let (child_opt, sys_h, mic_h, opts, segments, mut sys_segs, mut mic_segs, temp_root, elapsed_ms) = {
         let mut guard = state.lock().map_err(|_| "State lock poisoned".to_string())?;
         if !guard.active || guard.stopping {
             return Ok(None);
         }
         guard.stopping = true;
+        guard.transitioning = false;
         if !guard.paused {
             if let Some(started) = guard.started_at.take() {
                 guard.elapsed_ms += started.elapsed().as_millis() as u64;
@@ -1104,7 +1299,6 @@ fn stop_save_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) -> Res
                     "-c:v".into(), "copy".into(),
                     "-c:a".into(), "aac".into(),
                     "-b:a".into(), "192k".into(),
-                    "-shortest".into(),
                 ]);
             } else {
                 args.extend([
@@ -1115,7 +1309,6 @@ fn stop_save_internal(app: &AppHandle, state: &Arc<Mutex<RecorderInner>>) -> Res
                     "-c:v".into(), "copy".into(),
                     "-c:a".into(), "aac".into(),
                     "-b:a".into(), "192k".into(),
-                    "-shortest".into(),
                 ]);
             }
 
@@ -1567,11 +1760,13 @@ async fn start_record(
             std::thread::sleep(Duration::from_millis(220));
         }
 
-        {
+        let auto_stop_secs = options.auto_stop_seconds;
+        let session_id = {
             let mut guard = inner.lock().map_err(|_| "State lock poisoned".to_string())?;
             if guard.active {
                 return Err("A recording is already active.".into());
             }
+            guard.session_id = guard.session_id.wrapping_add(1);
             guard.options = Some(options);
             guard.segments.clear();
             guard.sys_audio_segments.clear();
@@ -1581,12 +1776,16 @@ async fn start_record(
             guard.started_at = Some(Instant::now());
             guard.active = true;
             guard.paused = false;
-        }
+            guard.transitioning = false;
+            guard.session_id
+        };
 
         if let Err(e) = start_segment_internal(&app_clone, &inner) {
             if let Ok(mut guard) = inner.lock() {
                 guard.active = false;
                 guard.paused = false;
+                guard.transitioning = false;
+                guard.started_at = None;
                 if let Some(child) = guard.ffmpeg.take() {
                     kill_child_now(child);
                 }
@@ -1603,6 +1802,39 @@ async fn start_record(
                 let _ = main_win.set_focus();
             }
             return Err(e);
+        }
+
+        if auto_stop_secs > 0 {
+            let watch_app = app_clone.clone();
+            let watch_inner = inner.clone();
+            let target_ms = auto_stop_secs.saturating_mul(1000);
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_millis(250));
+                    let should_stop = match watch_inner.lock() {
+                        Ok(g) => {
+                            if !g.active || g.stopping || g.session_id != session_id {
+                                return;
+                            }
+                            let elapsed = g.elapsed_ms
+                                + if !g.paused {
+                                    g.started_at.map(|s| s.elapsed().as_millis() as u64).unwrap_or(0)
+                                } else {
+                                    0
+                                };
+                            elapsed >= target_ms
+                        }
+                        Err(_) => return,
+                    };
+                    if should_stop {
+                        let _ = watch_app.emit("auto-stop-triggered", json!({ "seconds": auto_stop_secs }));
+                        if let Err(e) = stop_save_internal(&watch_app, &watch_inner) {
+                            let _ = watch_app.emit("recording-error", e);
+                        }
+                        return;
+                    }
+                }
+            });
         }
 
         show_hud_window(&app_clone);
@@ -1684,14 +1916,166 @@ fn hud_cancel(app: AppHandle, state: State<'_, AppState>) {
     });
 }
 
+fn register_shortcuts_internal(
+    app: &AppHandle,
+    state: &Arc<Mutex<RecorderInner>>,
+    start_stop_str: &str,
+    pause_resume_str: &str,
+) -> ShortcutStatus {
+    let _ = app.global_shortcut().unregister_all();
+
+    let ss_parsed = parse_shortcut_str(start_stop_str);
+    let pr_parsed = parse_shortcut_str(pause_resume_str);
+
+    let mut errors: Vec<String> = Vec::new();
+    let mut ss_active = false;
+    let mut pr_active = false;
+    let mut ss_sc: Option<Shortcut> = None;
+    let mut pr_sc: Option<Shortcut> = None;
+
+    match ss_parsed {
+        Ok(sc) => {
+            ss_sc = Some(sc);
+            match app.global_shortcut().register(sc) {
+                Ok(_) => {
+                    ss_active = true;
+                    log_line(app, &format!("Registered Start/Stop shortcut: {}", start_stop_str));
+                }
+                Err(e) => {
+                    let msg = format!("Start/Stop ({}) unavailable: {}", start_stop_str, e);
+                    log_line(app, &msg);
+                    errors.push(msg);
+                }
+            }
+        }
+        Err(e) => {
+            log_line(app, &format!("Invalid Start/Stop shortcut '{}': {}", start_stop_str, e));
+            errors.push(e);
+        }
+    }
+
+    match pr_parsed {
+        Ok(sc) => {
+            pr_sc = Some(sc);
+            if ss_sc == Some(sc) {
+                let msg = "Start/Stop and Pause/Resume shortcuts cannot be identical.".to_string();
+                errors.push(msg);
+            } else {
+                match app.global_shortcut().register(sc) {
+                    Ok(_) => {
+                        pr_active = true;
+                        log_line(app, &format!("Registered Pause/Resume shortcut: {}", pause_resume_str));
+                    }
+                    Err(e) => {
+                        let msg = format!("Pause/Resume ({}) unavailable: {}", pause_resume_str, e);
+                        log_line(app, &msg);
+                        errors.push(msg);
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            log_line(app, &format!("Invalid Pause/Resume shortcut '{}': {}", pause_resume_str, e));
+            errors.push(e);
+        }
+    }
+
+    let err_joined = if errors.is_empty() {
+        None
+    } else {
+        Some(errors.join(" | "))
+    };
+
+    if let Ok(mut guard) = state.lock() {
+        guard.start_stop_str = start_stop_str.to_string();
+        guard.pause_resume_str = pause_resume_str.to_string();
+        guard.start_stop_shortcut = if ss_active { ss_sc } else { None };
+        guard.pause_resume_shortcut = if pr_active { pr_sc } else { None };
+        guard.start_stop_active = ss_active;
+        guard.pause_resume_active = pr_active;
+        guard.shortcut_error = err_joined.clone();
+    }
+
+    ShortcutStatus {
+        start_stop: start_stop_str.to_string(),
+        pause_resume: pause_resume_str.to_string(),
+        start_stop_active: ss_active,
+        pause_resume_active: pr_active,
+        error: err_joined,
+    }
+}
+
+#[tauri::command]
+fn get_shortcuts(state: State<'_, AppState>) -> ShortcutStatus {
+    if let Ok(g) = state.inner.lock() {
+        ShortcutStatus {
+            start_stop: g.start_stop_str.clone(),
+            pause_resume: g.pause_resume_str.clone(),
+            start_stop_active: g.start_stop_active,
+            pause_resume_active: g.pause_resume_active,
+            error: g.shortcut_error.clone(),
+        }
+    } else {
+        ShortcutStatus {
+            start_stop: DEFAULT_START_STOP_SHORTCUT.to_string(),
+            pause_resume: DEFAULT_PAUSE_RESUME_SHORTCUT.to_string(),
+            start_stop_active: false,
+            pause_resume_active: false,
+            error: Some("State lock poisoned".into()),
+        }
+    }
+}
+
+#[tauri::command]
+fn update_shortcuts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    start_stop: String,
+    pause_resume: String,
+) -> Result<ShortcutStatus, String> {
+    let ss = start_stop.trim().to_string();
+    let pr = pause_resume.trim().to_string();
+    let ss_sc = parse_shortcut_str(&ss)?;
+    let pr_sc = parse_shortcut_str(&pr)?;
+    if ss_sc == pr_sc {
+        return Err("Start/Stop and Pause/Resume shortcuts must be different.".into());
+    }
+    let status = register_shortcuts_internal(&app, &state.inner, &ss, &pr);
+    write_preferences(
+        &app,
+        &json!({
+            "shortcuts": {
+                "startStop": ss,
+                "pauseResume": pr
+            }
+        }),
+    );
+    Ok(status)
+}
+
+#[tauri::command]
+fn set_shortcuts_paused(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paused: bool,
+) -> Result<(), String> {
+    if paused {
+        let _ = app.global_shortcut().unregister_all();
+    } else {
+        let (ss, pr) = {
+            let guard = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+            (guard.start_stop_str.clone(), guard.pause_resume_str.clone())
+        };
+        let _ = register_shortcuts_internal(&app, &state.inner, &ss, &pr);
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app_state = AppState::new();
     let temp_root_for_cleanup = app_state.inner.lock().map(|g| g.temp_root.clone()).unwrap_or_else(|_| std::env::temp_dir());
     clean_stale_temp_folders(&temp_root_for_cleanup);
-
-    let r_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyR);
-    let p_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyP);
 
     tauri::Builder::default()
         .manage(app_state)
@@ -1706,8 +2090,12 @@ pub fn run() {
                     }
                     let state = app.state::<AppState>();
                     let inner = state.inner.clone();
+                    let (ss_sc, pr_sc) = match inner.lock() {
+                        Ok(g) => (g.start_stop_shortcut, g.pause_resume_shortcut),
+                        Err(_) => (None, None),
+                    };
                     let app_clone = app.clone();
-                    if shortcut == &r_shortcut {
+                    if ss_sc.as_ref() == Some(shortcut) {
                         std::thread::spawn(move || {
                             let is_active = inner.lock().map(|g| g.active).unwrap_or(false);
                             if is_active {
@@ -1718,7 +2106,7 @@ pub fn run() {
                                 let _ = app_clone.emit("hotkey-start", json!({}));
                             }
                         });
-                    } else if shortcut == &p_shortcut {
+                    } else if pr_sc.as_ref() == Some(shortcut) {
                         std::thread::spawn(move || {
                             let (is_active, is_paused) = inner
                                 .lock()
@@ -1741,11 +2129,25 @@ pub fn run() {
                 .build(),
         )
         .setup(move |app| {
-            let _ = app.global_shortcut().register(r_shortcut);
-            let _ = app.global_shortcut().register(p_shortcut);
-
             let app_handle = app.handle().clone();
             let inner = app.state::<AppState>().inner.clone();
+            let prefs = read_preferences(&app_handle);
+            let ss = prefs
+                .get("shortcuts")
+                .and_then(|s| s.get("startStop"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(DEFAULT_START_STOP_SHORTCUT)
+                .to_string();
+            let pr = prefs
+                .get("shortcuts")
+                .and_then(|s| s.get("pauseResume"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(DEFAULT_PAUSE_RESUME_SHORTCUT)
+                .to_string();
+            let _ = register_shortcuts_internal(&app_handle, &inner, &ss, &pr);
+
             std::thread::spawn(move || {
                 let exe = resolve_ffmpeg(&app_handle);
                 let _ = probe_hardware_encoder_sync(&exe, &app_handle, &inner);
@@ -1756,6 +2158,7 @@ pub fn run() {
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { .. } = event {
                     let app = window.app_handle().clone();
+                    let _ = app.global_shortcut().unregister_all();
                     let state = app.state::<AppState>();
                     let is_active = state.inner.lock().map(|g| g.active).unwrap_or(false);
                     if is_active {
@@ -1785,7 +2188,10 @@ pub fn run() {
             cancel_record,
             hud_toggle_pause,
             hud_stop_save,
-            hud_cancel
+            hud_cancel,
+            get_shortcuts,
+            update_shortcuts,
+            set_shortcuts_paused
         ])
         .run(tauri::generate_context!())
         .expect("error while running medialab recording");

@@ -21,6 +21,7 @@ import {
   VideoFormat,
   ToggleSettings,
   StorageSettings,
+  ShortcutStatus,
 } from './types/recorder';
 import { Language, translations } from './utils/translations';
 import { localDateStamp } from './utils/format';
@@ -63,6 +64,13 @@ export default function App() {
   const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<number>(0);
   const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
+  const [shortcutStatus, setShortcutStatus] = useState<ShortcutStatus>({
+    startStop: 'Ctrl+Shift+R',
+    pauseResume: 'Ctrl+Shift+P',
+    startStopActive: true,
+    pauseResumeActive: true,
+    error: null,
+  });
 
   const [captureMode, setCaptureMode] = useState<CaptureMode>(
     initialConfig?.captureMode || 'fullscreen'
@@ -201,6 +209,7 @@ export default function App() {
     if (!isDesktop) return;
 
     void desktopApi.getAppVersion().then(setAppVersion).catch(() => {});
+    void desktopApi.getShortcuts().then((st) => { if (st) setShortcutStatus(st); }).catch(() => {});
     void handleCheckUpdates(true);
 
     desktopApi
@@ -236,6 +245,11 @@ export default function App() {
     });
     const offError = desktopApi.onRecordingError((message) => showToast(message));
     const offHotkey = desktopApi.onHotkeyStart(() => handleStartRef.current(true));
+    const offAutoStop = desktopApi.onAutoStopTriggered((payload) => {
+      if (payload?.seconds) {
+        showToast(`${tRef.current.autoStopToast} ${formatTimer(payload.seconds)}`);
+      }
+    });
 
     return () => {
       offStatus();
@@ -243,6 +257,7 @@ export default function App() {
       offCancelled();
       offError();
       offHotkey();
+      offAutoStop();
     };
   }, []);
 
@@ -275,6 +290,11 @@ export default function App() {
 
   const startNativeRecording = async () => {
     if (!isDesktop) return;
+    const autoStopSecs = toggles.autoStopEnabled
+      ? (toggles.autoStopHours || 0) * 3600 +
+        (toggles.autoStopMinutes || 0) * 60 +
+        (toggles.autoStopSeconds || 0)
+      : 0;
     try {
       await desktopApi.startRecord({
         mode: captureMode,
@@ -292,6 +312,7 @@ export default function App() {
         prefix: storage.prefix.trim(),
         autoSequential: storage.autoSequential,
         lang,
+        autoStopSeconds: autoStopSecs,
       });
     } catch (error) {
       console.error(error);
@@ -327,13 +348,35 @@ export default function App() {
     }
   };
 
-  const handlePauseResume = () => {
+  const pauseInProgressRef = useRef(false);
+  const handlePauseResume = async () => {
+    if (pauseInProgressRef.current) return;
     if (recordingStatus === 'recording') {
-      setRecordingStatus('paused');
-      if (isDesktop) void desktopApi.pauseRecord();
+      if (isDesktop) {
+        pauseInProgressRef.current = true;
+        try {
+          await desktopApi.pauseRecord();
+        } catch (error) {
+          showToast(typeof error === 'string' ? error : error instanceof Error ? error.message : 'Could not pause recording');
+        } finally {
+          pauseInProgressRef.current = false;
+        }
+      } else {
+        setRecordingStatus('paused');
+      }
     } else if (recordingStatus === 'paused') {
-      setRecordingStatus('recording');
-      if (isDesktop) void desktopApi.resumeRecord();
+      if (isDesktop) {
+        pauseInProgressRef.current = true;
+        try {
+          await desktopApi.resumeRecord();
+        } catch (error) {
+          showToast(typeof error === 'string' ? error : error instanceof Error ? error.message : 'Could not resume recording');
+        } finally {
+          pauseInProgressRef.current = false;
+        }
+      } else {
+        setRecordingStatus('recording');
+      }
     }
   };
 
@@ -435,7 +478,7 @@ export default function App() {
   }, [recordingStatus]);
 
   useEffect(() => {
-    if (recordingStatus !== 'recording' || !toggles.autoStopEnabled) return;
+    if (isDesktop || recordingStatus !== 'recording' || !toggles.autoStopEnabled) return;
     const targetSecs =
       (toggles.autoStopHours || 0) * 3600 +
       (toggles.autoStopMinutes || 0) * 60 +
@@ -580,6 +623,32 @@ export default function App() {
         updateStatusMsg={updateStatusMsg}
         onCheckUpdates={() => void handleCheckUpdates(false)}
         onInstallUpdate={() => void handleInstallUpdate()}
+        shortcutStatus={shortcutStatus}
+        onUpdateShortcuts={async (startStop, pauseResume) => {
+          if (!isDesktop) {
+            setShortcutStatus({
+              startStop,
+              pauseResume,
+              startStopActive: true,
+              pauseResumeActive: true,
+              error: null,
+            });
+            return;
+          }
+          try {
+            const st = await desktopApi.updateShortcuts(startStop, pauseResume);
+            setShortcutStatus(st);
+          } catch (error) {
+            const msg = typeof error === 'string' ? error : error instanceof Error ? error.message : 'Could not update shortcuts';
+            setShortcutStatus((prev) => ({ ...prev, error: msg }));
+            void desktopApi.setShortcutsPaused(false).catch(() => {});
+          }
+        }}
+        onSetShortcutsPaused={(paused) => {
+          if (isDesktop) {
+            void desktopApi.setShortcutsPaused(paused).catch(() => {});
+          }
+        }}
       />
 
       <InteractiveRegionSelector
