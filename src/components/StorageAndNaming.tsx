@@ -74,9 +74,7 @@ export const StorageAndNaming: React.FC<StorageAndNamingProps> = ({
       <input
         ref={fileInputRef}
         type="file"
-        // @ts-ignore
-        webkitdirectory="true"
-        directory="true"
+        {...({ webkitdirectory: 'true', directory: 'true' } as React.InputHTMLAttributes<HTMLInputElement>)}
         className="hidden"
         onChange={handleDirectoryChange}
       />
